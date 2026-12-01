@@ -98,10 +98,10 @@ description: |
 kind: Parameter
 name: controlled_by
 version: 1
-datainfo: string
-readonly: false
+datainfo: enum
+readonly: true
 description: |
-  indicates the module this modules value is controlled by.
+  Indicates the module this modules value is controlled by.
 
 ---
 kind: Parameter
