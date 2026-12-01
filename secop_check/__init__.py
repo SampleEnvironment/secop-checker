@@ -73,6 +73,8 @@ class Diagnostic:
     ctx: Context
     msg: str
     traceback: str = ''
+    # a later run may get past this, e.g. a remote file that timed out
+    retryable: bool = False
 
 
 class Catastrophe(Exception):  # noqa: N818
@@ -105,22 +107,27 @@ class DiagnosticBase:
         self._diags.append(diag)
         self._print(diag)
 
-    def emit_catastrophic(self, msg: str) -> type[Exception]:
+    def emit_catastrophic(self, msg: str, *,
+                          retryable: bool = False) -> type[Exception]:
         ctx = deepcopy(self._context)
         ctx.traceback = ''.join(traceback.format_stack()[:-1]).rstrip()
-        diag = Diagnostic(Severity.CATASTROPHIC, self._step, ctx, msg)
+        diag = Diagnostic(Severity.CATASTROPHIC, self._step, ctx, msg,
+                          retryable=retryable)
         self._diags.append(diag)
         self._print(diag)
         return Catastrophe
 
     def _print(self, diag: Diagnostic) -> None:
         if self._output == 'json':
-            self._out.write(json.dumps({
+            entry: dict[str, object] = {
                 'severity': diag.severity.name,
                 'step': diag.step,
                 'msg': diag.msg,
                 'ctx': [str(item) for item in diag.ctx.path],
-            }))
+            }
+            if diag.retryable:
+                entry['retryable'] = True
+            self._out.write(json.dumps(entry))
             self._out.write('\n')
         elif self._output == 'text':
             from .formatting import print_diag_panel  # noqa: PLC0415

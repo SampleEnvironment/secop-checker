@@ -30,12 +30,13 @@ from __future__ import annotations
 
 import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 import requests
 
-from secop_check import schema
+from secop_check import Catastrophe, Diagnostic, schema
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -153,3 +154,39 @@ def test_concurrent_loads_share_one_fetch(session: FakeSession):
         t.join()
     assert results == ['v1'] * 5
     assert session.requested == [URI]
+
+
+def _load_failure() -> Diagnostic:
+    """Load the repository at URI, which fails; return its diagnostic."""
+    loader = schema.Loader(Path(), output='none')
+    with pytest.raises(Catastrophe):
+        loader.load_repo(URI)
+    return loader.get_diags()[-1]
+
+
+@pytest.mark.parametrize('fail', [
+    requests.ReadTimeout('read timed out'),
+    requests.ConnectTimeout('connect timed out'),
+    requests.ConnectionError('connection refused'),
+])
+def test_network_errors_are_retryable(
+        session: FakeSession, fail: requests.RequestException):
+    session.fail = fail
+    assert _load_failure().retryable
+
+
+@pytest.mark.parametrize(('status', 'retryable'), [
+    (408, True), (429, True), (500, True), (503, True),
+    (401, False), (403, False), (404, False),
+])
+def test_http_errors_are_retryable_only_when_temporary(
+        session: FakeSession, status: int, retryable: bool):  # noqa: FBT001
+    session.status = status
+    diag = _load_failure()
+    assert str(status) in diag.msg
+    assert diag.retryable is retryable
+
+
+def test_invalid_yaml_is_not_retryable(session: FakeSession):
+    session.text = '[unclosed'
+    assert not _load_failure().retryable

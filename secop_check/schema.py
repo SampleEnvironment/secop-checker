@@ -91,6 +91,20 @@ def _fetch_remote(uri: str) -> str:
         return resp.text
 
 
+def is_retryable(err: BaseException) -> bool:
+    """Whether fetching the same remote file again may succeed.
+
+    True for timeouts, connection errors, 408, 429 and server errors; false
+    for anything else, e.g. a 404 or a file that is not valid YAML.
+    """
+    if isinstance(err, (requests.Timeout, requests.ConnectionError)):
+        return True
+    if isinstance(err, requests.HTTPError) and err.response is not None:
+        status = err.response.status_code
+        return status in (408, 429) or status >= 500  # noqa: PLR2004
+    return False
+
+
 def requests_open(uri: str) -> StringIO:
     """Open a URI using requests and return a file-like object."""
     return StringIO(_fetch_remote(uri))
@@ -278,7 +292,8 @@ class Loader(DiagnosticBase):
                 data = list(yaml.safe_load_all(f))
         except Exception as err:  # noqa: BLE001
             raise self.emit_catastrophic(
-                f'could not load repository YAML from {uri}: {err}') from None
+                f'could not load repository YAML from {uri}: {err}',
+                retryable=is_retryable(err)) from None
 
         with self.with_context(File(uri)):
             for spec in data:
