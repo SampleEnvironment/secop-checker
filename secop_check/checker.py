@@ -44,8 +44,19 @@ source = str | None
 
 
 class Checker(DiagnosticBase):
-    def __init__(self, version: str, additional: list[str], output: str) -> None:
+    def __init__(self, version: str, additional: list[str], output: str, *,
+                 missing_roles: Severity | None = Severity.WARNING,
+                 node_name: str = '') -> None:
+        """Create a checker for the description of one SEC node.
+
+        Other nodes can provide the rest of a system, so a required role
+        missing on this node is not an error by default.  `missing_roles` is
+        the severity to report it with, None not to report it.  `node_name`
+        names the node in the context of the diagnostics.
+        """
         super().__init__(output)
+        self.missing_roles = missing_roles
+        self.node_name = node_name
 
         self.loader = Loader(resources.files('secop_check.defs'), output)
         self.loader.set_diags(self._diags)
@@ -209,8 +220,7 @@ class Checker(DiagnosticBase):
             self.visit_with(desc, visitorcls(self))
 
     def visit_with(self, desc: desc_dict, visitor: BaseVisitor) -> None:
-        # TODO: better context for the SECNode itself, e.g. the file/host
-        with self.with_context(ctx.SECNode()):
+        with self.with_context(ctx.SECNode(self.node_name)):
             visitor.visit_secnode(desc)
 
             for prop, propdesc in desc.items():

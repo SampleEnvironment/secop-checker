@@ -206,15 +206,43 @@ class InterfaceChecker(BaseVisitor):
             add_baseclass(Feature, feat)
 
 
+def system_parts(sysdesc: object) -> dict[str, str]:
+    """Map the roles of a systems entry to their targets, if well-formed."""
+    parts = cast('desc_dict', sysdesc).get('modules') \
+        if isinstance(sysdesc, dict) else None
+    if not isinstance(parts, dict):
+        return {}
+    return {role: target for role, target in parts.items()
+            if isinstance(target, str)}
+
+
+def contains_itself(sysname: str, systems: dict[str, object],
+                    module_names: set[str]) -> bool:
+    """Whether a system is a direct or indirect subsystem of itself."""
+    seen: set[str] = set()
+    todo = [sysname]
+    while todo:
+        for target in system_parts(systems.get(todo.pop())).values():
+            if target in module_names or target not in systems:
+                continue
+            if target == sysname:
+                return True
+            if target not in seen:
+                seen.add(target)
+                todo.append(target)
+    return False
+
+
 class SystemChecker(BaseVisitor):
     """Checks that systems are properly defined.
 
     Validates system entries in the SECNode description: resolves the
-    system schema reference, checks that all required modules are mapped,
-    that mapped modules exist on the node, and that system names don't
-    clash with module names.  Also validates that mapped modules conform
-    to the interface class, parameter/command, and property requirements
-    specified in the system definition.
+    system schema reference, checks that all required modules are mapped
+    (reported as `Checker.missing_roles`, as other nodes can provide them),
+    that mapped modules exist on the node, that no system contains itself,
+    and that system names don't clash with module names.  Also validates
+    that mapped modules conform to the interface class, parameter/command,
+    and property requirements specified in the system definition.
     """
 
     name = 'systems'
@@ -233,6 +261,9 @@ class SystemChecker(BaseVisitor):
 
         for sysname, sysdesc in systems.items():
             with self.checker.with_context(ctx.System(sysname)):
+                if contains_itself(sysname, systems, module_names):
+                    self.checker.emit(Severity.ERROR,
+                                      'system contains itself')
                 self._check_one(sysname, sysdesc, module_names,
                                 modules_desc, sys_props,
                                 node_systems=systems)
@@ -314,7 +345,7 @@ class SystemChecker(BaseVisitor):
 
         self._check_module_mappings(
             required_modules, modules_map, module_names, system_ref,
-            set(required_systems))
+            set(required_systems), node_systems=set(node_systems))
         self._check_subsystem_mappings(
             required_systems, modules_map, node_systems)
 
@@ -332,10 +363,15 @@ class SystemChecker(BaseVisitor):
         # check system-level properties (description, system ref, etc.)
         self._check_system_props(desc, sys_props)
 
-    def _check_module_mappings(self, required_modules: dict,
+    def _missing_role(self, msg: str) -> None:
+        if self.checker.missing_roles is not None:
+            self.checker.emit(self.checker.missing_roles, msg)
+
+    def _check_module_mappings(self, required_modules: dict,  # noqa: PLR0913
                                 modules_map: dict, module_names: set[str],
                                 system_ref: str,
-                                subsystem_names: set[str]) -> None:
+                                subsystem_names: set[str], *,
+                                node_systems: set[str]) -> None:
         for modname, iface in required_modules.items():
             optional = getattr(iface, 'optional', False) if \
                 hasattr(iface, 'optional') else False
@@ -350,8 +386,7 @@ class SystemChecker(BaseVisitor):
                             f'non-existent module {actual_mod!r}',
                         )
             elif modname not in modules_map:
-                self.checker.emit(
-                    Severity.ERROR,
+                self._missing_role(
                     f'missing required module {modname!r} '
                     "in 'modules' mapping",
                 )
@@ -365,9 +400,16 @@ class SystemChecker(BaseVisitor):
                         f'non-existent module {actual_mod!r}',
                     )
 
-        for modname in modules_map:
+        for modname, target in modules_map.items():
             if modname not in required_modules and \
                modname not in subsystem_names:
+                if not isinstance(target, str) or \
+                   target not in module_names | node_systems:
+                    self.checker.emit(
+                        Severity.ERROR,
+                        f'{modname!r} maps to {target!r}, which is neither '
+                        'a module nor a system of this node',
+                    )
                 self.checker.emit(
                     Severity.WARNING,
                     f'module {modname!r} is not defined in system '
@@ -387,8 +429,7 @@ class SystemChecker(BaseVisitor):
             target = modules_map.get(role)
             if target is None:
                 if not getattr(subsys, 'optional', False):
-                    self.checker.emit(
-                        Severity.ERROR,
+                    self._missing_role(
                         f'missing required subsystem {role!r} '
                         "in 'modules' mapping",
                     )
@@ -406,14 +447,27 @@ class SystemChecker(BaseVisitor):
             if not isinstance(ref, str):
                 continue  # reported when checking that system itself
             name, _, version = ref.partition(':')
-            if name != subsys.name or \
-               (version and version != str(subsys.version)):
+            if not self._is_kind(name, version, subsys):
                 self.checker.emit(
                     Severity.ERROR,
                     f'subsystem {role!r} maps to {target!r}, which is a '
                     f'{ref!r} system, expected '
                     f'{subsys.name}:{subsys.version}',
                 )
+
+    def _is_kind(self, name: str, version: str, expected: System) -> bool:
+        """Whether a system reference is `expected`, or is based on it."""
+        if name == expected.name and version in ('', str(expected.version)):
+            return True
+        system = self.inv.get(System, name,
+                              int(version) if version.isdigit() else None)
+        todo = list(system.bases) if system else []
+        while todo:
+            base = todo.pop()
+            if (base.name, base.version) == (expected.name, expected.version):
+                return True
+            todo += base.bases
+        return False
 
     def _spec_items(self, items: list,
                     kind: type[Parameter | Command],

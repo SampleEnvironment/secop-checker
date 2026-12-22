@@ -23,6 +23,7 @@
 
 # ruff: noqa: ANN201  -- pytest test methods don't need -> None
 
+import json
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -30,6 +31,7 @@ from typing import Any
 import pytest
 
 from secop_check import Severity
+from secop_check.checker import Checker
 
 from .test_diagnostics import (
     MIN_NODE,
@@ -151,7 +153,7 @@ class TestSystems:
                     'System my_main:Module main'))
 
     def test_missing_required_module(self):
-        """Required module not in mapping is an error."""
+        """Required module not in mapping: other nodes can have it."""
         d = {
             'modules': {},
             'systems': {
@@ -164,7 +166,7 @@ class TestSystems:
             **NODE_PROPS,
         }
         assert_has(check(d, SYSTEM_FIXTURE, version='2.0'),
-                   (ERROR, "missing required module 'main' in "
+                   (WARNING, "missing required module 'main' in "
                     "'modules' mapping", 'System test'))
 
     def test_module_maps_to_nonexistent(self):
@@ -404,7 +406,7 @@ class TestSubsystems:
         d = _assembly_node()
         d['systems']['assembly']['modules'] = {}
         assert_has(check(d, SUBSYSTEMS_FIXTURE, version='2.0'),
-                   (ERROR, "missing required subsystem 'main'",
+                   (WARNING, "missing required subsystem 'main'",
                     'System assembly'))
 
     def test_subsystem_mapped_to_module(self):
@@ -532,3 +534,33 @@ def test_repository_files_relative_to_url(monkeypatch: pytest.MonkeyPatch):
     finally:
         Path(served[base + 'repo.yaml']).unlink()
     assert requested == [base + 'repo.yaml', base + 'more.yaml']
+
+    def test_missing_roles_severity(self):
+        """Strict mode makes a missing role an error, None ignores it."""
+        d = _assembly_node()
+        d['systems']['assembly']['modules'] = {}
+        for severity in (ERROR, None):
+            c = Checker('2.0', [SUBSYSTEMS_FIXTURE], 'none',
+                        missing_roles=severity)
+            c.check(json.dumps(d))
+            assert [d.severity for d in c.get_diags()] == \
+                ([severity] if severity else [])
+
+    def test_system_containing_itself(self):
+        d = _assembly_node()
+        d['systems']['s1_system']['modules']['loop'] = 'assembly'
+        diags = check(d, SUBSYSTEMS_FIXTURE, version='2.0')
+        assert_has(diags,
+                   (ERROR, 'system contains itself', 'System s1_system'),
+                   (ERROR, 'system contains itself', 'System assembly'),
+                   (WARNING, "module 'loop' is not defined in system",
+                    'System s1_system'))
+
+    def test_extra_role_mapped_to_nothing(self):
+        d = _assembly_node()
+        d['systems']['assembly']['modules']['extra'] = 'gone'
+        assert_has(check(d, SUBSYSTEMS_FIXTURE, version='2.0'),
+                   (ERROR, "'extra' maps to 'gone', which is neither",
+                    'System assembly'),
+                   (WARNING, "module 'extra' is not defined in system",
+                    'System assembly'))

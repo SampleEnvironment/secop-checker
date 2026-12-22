@@ -36,13 +36,17 @@ from . import (
     load_from_node,
 )
 from .checker import Checker
+from .distributed import DistributedChecker
 from .formatting import render_annotated, render_summary
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
-    parser.add_argument('infile', help='input file with descriptive JSON '
-                        'or a SEC node address in the form host:port')
+    parser.add_argument('infile', nargs='+',
+                        help='input file with descriptive JSON '
+                        'or a SEC node address in the form host:port; with '
+                        'more than one, the systems spread over these nodes '
+                        'are assembled and checked too')
     parser.add_argument('-a', '--annotate', action='store_true',
                         help='annotate diagnostics onto pretty-printed JSON')
     parser.add_argument('--json', action='store_true', help='output json')
@@ -54,12 +58,27 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                         ' not used when loading from a node')
     parser.add_argument('--schema', action='append', default=[],
                         help='additional schema repository file to read')
-    return parser.parse_args(argv)
+    parser.add_argument('--strict', action='store_true',
+                        help='a required role missing in a system is an '
+                        'error, not a warning')
+    args = parser.parse_args(argv)
+    if args.annotate and len(args.infile) > 1:
+        parser.error('--annotate takes a single infile')
+    return args
+
+
+def load(infile: str, version: str) -> tuple[str, str]:
+    """Return the version to check against and the description."""
+    if ':' in infile:
+        return load_from_node(infile)
+    if infile == '-':
+        return version, sys.stdin.read()
+    with open(infile, encoding='utf-8') as f:  # noqa: PTH123
+        return version, f.read()
 
 
 def main() -> None:
     args = parse_args(sys.argv[1:])
-    version = args.version
 
     if args.annotate:
         output = 'none'  # we'll print separately afterwards
@@ -69,15 +88,21 @@ def main() -> None:
         output = 'text'
 
     try:
-        if ':' in args.infile:
-            version, desc = load_from_node(args.infile)
-        elif args.infile == '-':
-            desc = sys.stdin.read()
-        else:
-            with open(args.infile, encoding='utf-8') as f:  # noqa: PTH123
-                desc = f.read()
+        nodes = [(name, *load(name, args.version)) for name in args.infile]
+        missing_roles = Severity.ERROR if args.strict else Severity.WARNING
 
-        checker = Checker(version, args.schema, output)
+        if len(nodes) > 1:
+            distributed = DistributedChecker(args.schema, output,
+                                             missing_roles=missing_roles)
+            distributed.check(nodes)
+            distributed.print_systems()
+            if output == 'text':
+                render_summary(distributed.get_diags(), Console())
+            return
+
+        ((_, version, desc),) = nodes
+        checker = Checker(version, args.schema, output,
+                          missing_roles=missing_roles)
         checker.check(desc)
         if args.annotate:
             render_annotated(checker.get_diags(), desc)
